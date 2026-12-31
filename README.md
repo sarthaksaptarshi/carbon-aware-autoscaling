@@ -6,8 +6,7 @@ Operational Carbon."**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-<!-- After minting a Zenodo DOI (see docs/PUBLISHING.md), add:
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25851032.svg)](https://doi.org/10.5281/zenodo.25851032)
 
 **Authors:** Dilip Srinivas Krovi, Sarthak Saptarshi Bandopadhyay, Srikanth Uppala,
 Akhilesh Rai (Citibank).
