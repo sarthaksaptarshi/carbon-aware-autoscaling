@@ -15,7 +15,7 @@ authors:
   - family-names: "Rai"
     given-names: "Akhilesh"
     affiliation: "Citibank"
-# Replace <DOI> with the Zenodo DOI once minted (see README for steps).
+#doi: "10.5281/zenodo.25851032"
 # version/date-released are updated at each tagged release.
 version: "1.0.0"
 date-released: "2026-12-31"
