@@ -1,0 +1,22 @@
+{
+  "title": "Carbon-Aware Predictive Autoscaling for Large-Scale Microservices: Jointly Optimizing Latency SLOs and Operational Carbon",
+  "description": "Reproducible simulation code, Kaggle notebook, figures, and IEEE SusTech manuscript for a carbon-aware predictive autoscaler that holds a hard p95 latency SLO while reducing operational carbon via predictive pre-launch provisioning and carbon-following temporal shifting of deferrable load. Deterministic, seeded, CPU-only; 20-seed evaluation with 95% confidence intervals.",
+  "upload_type": "software",
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "carbon-aware computing",
+    "predictive autoscaling",
+    "latency SLO",
+    "microservices",
+    "grid carbon intensity",
+    "green computing",
+    "sustainable data centers"
+  ],
+  "creators": [
+    { "name": "Krovi, Dilip Srinivas", "affiliation": "Citibank" },
+    { "name": "Bandopadhyay, Sarthak Saptarshi", "affiliation": "Citibank" },
+    { "name": "Uppala, Srikanth", "affiliation": "Citibank" },
+    { "name": "Rai, Akhilesh", "affiliation": "Citibank" }
+  ]
+}

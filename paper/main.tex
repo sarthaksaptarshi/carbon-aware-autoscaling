@@ -1,0 +1,471 @@
+\pdfminorversion=4  % PDF 1.4 header required by PDF/A-1b
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% ---- EDAS margin recommendations (SusTech) ----
+\newcommand{\CLASSINPUTtoptextmargin}{0.75in}
+\newcommand{\CLASSINPUTbottomtextmargin}{1.1in}
+% ---- packages ----
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{array}
+% ---- PDF/A-1b output; no hyperlinks, no bookmarks (EDAS) ----
+\PassOptionsToPackage{implicit=false,bookmarks=false,pdfborder={0 0 0}}{hyperref}
+\usepackage[a-1b]{pdfx}
+\hypersetup{implicit=false, bookmarks=false, pdfborder={0 0 0}, pdfpagemode=UseNone}
+\let\url\nolinkurl
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Carbon-Aware Predictive Autoscaling for\\ Large-Scale Microservices:\\ Jointly Optimizing Latency SLOs and Operational Carbon}
+
+\author{%
+\IEEEauthorblockN{Dilip Srinivas Krovi}
+\IEEEauthorblockA{\textit{Citibank}\\
+Dallas, TX, USA\\
+krovidilipsrinivas@gmail.com}
+\and
+\IEEEauthorblockN{Sarthak Saptarshi Bandopadhyay}
+\IEEEauthorblockA{\textit{Citibank}\\
+Dallas, TX, USA\\
+sarthaksb@ieee.org}
+\and
+\IEEEauthorblockN{Srikanth Uppala}
+\IEEEauthorblockA{\textit{Citibank}\\
+Dallas, TX, USA\\
+srikanthu.66@gmail.com}
+\and
+\IEEEauthorblockN{Akhilesh Rai}
+\IEEEauthorblockA{\textit{Citibank}\\
+Pune, India\\
+akhil\_rai@outlook.com}}
+
+\maketitle
+
+\begin{abstract}
+Horizontal autoscalers right-size elastic capacity to meet latency service-level
+objectives (SLOs) but are blind to \emph{when} that capacity is carbon-expensive:
+grid carbon intensity (CI) can swing by a factor of three within a day. We ask
+whether an autoscaler for a latency-sensitive microservice tier can cut operational
+carbon \emph{without} relaxing a hard p95 SLO. We formulate autoscaling as a joint
+latency--carbon optimization, derive an SLO-safe utilization ceiling from an M/G/1
+sojourn-time model, and build a controller that forecasts load, pre-launches
+replicas over the container boot delay, and shifts a deferrable load fraction into
+low-CI slots using only a noisy CI forecast. Against an SLO-matched predictive
+baseline at equal capacity, a seeded, deterministic simulation with replica
+spin-up delay, HPA-style stabilization, and realistic CI-forecast error, averaged
+over 20 seeds, shows the proposed policy reduces operational carbon by
+\mbox{3.5\% (95\% CI $\pm$0.1)} by running the same energy in cleaner slots
+(CI-weighted intensity $-2.9\%$), cuts SLO violations by \mbox{26\%} versus a
+reactive HPA baseline, and reduces carbon by \mbox{36\%} versus static peak
+provisioning. A sensitivity study shows the carbon benefit degrades gracefully with
+CI-forecast error (from \mbox{4.9\%} at oracle CI to \mbox{1.8\%} at 30\% MAPE) and
+is robust to non-linear power, heavy-tailed service, and longer boot delays. We also
+report a negative result: under bursty load, carbon-aware utilization
+\emph{tightening} is not SLO-safe, so the carbon win must come from temporal
+shifting. All numbers are produced by the accompanying reproducible notebook.
+\end{abstract}
+
+\begin{IEEEkeywords}
+carbon-aware computing, predictive autoscaling, latency SLO, microservices,
+grid carbon intensity, green computing, sustainable data centers
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}
+Data centers account for a growing share of global electricity use, and the
+\emph{carbon} cost of that electricity is not constant: the carbon intensity (CI)
+of grid power varies hour-to-hour with the generation mix, often falling during
+midday solar peaks and rising in the evening~\cite{tranberg2019realtime,
+maji2022carboncast}. Production autoscalers---horizontal pod autoscalers (HPA),
+Autopilot~\cite{rzadca2020autopilot}, AutoScale~\cite{gandhi2012autoscale}---are
+designed around cost and latency, treating a kWh at noon and a kWh at 8\,pm as
+equivalent. They are not.
+
+Carbon-aware computing has largely addressed this through \emph{temporal shifting}
+of delay-tolerant batch jobs to greener hours~\cite{wiesner2021wait,
+radovanovic2023carbon}. That line of work is orthogonal to the latency-sensitive,
+elastic microservice tier that dominates interactive services, where requests
+cannot simply ``wait awhile.'' The open question is whether an autoscaler for such
+a tier can reduce operational carbon \emph{without} relaxing its latency SLO.
+
+We answer affirmatively, with caveats we make explicit. Our contributions are:
+\begin{itemize}
+\item A \textbf{joint latency--carbon formulation} (Section~\ref{sec:model}) that
+      couples a p95-latency SLO constraint (from an M/G/1 model that generalizes
+      M/M/1), a utilization-dependent power model, time-varying CI, and realistic
+      replica dynamics (boot delay and stabilization) into one objective, (1)--(5).
+\item A \textbf{carbon-aware predictive autoscaler} (Section~\ref{sec:method}) that
+      (i) forecasts load and \emph{pre-launches} capacity over the boot delay to
+      hold the SLO, and (ii) shifts a deferrable load fraction into low-CI slots
+      using only a \emph{noisy} CI forecast---no oracle.
+\item A \textbf{rigorous evaluation} (Sections~\ref{sec:setup}--\ref{sec:results})
+      over 20 seeds with 95\% confidence intervals, a CI-forecast-error sensitivity
+      study, and robustness checks; plus two honest findings: prediction buys SLO
+      adherence at a carbon cost that shifting repays, and utilization
+      \emph{tightening} is not SLO-safe under bursty load.
+\end{itemize}
+Consistent with recent findings that spatiotemporal shifting is ``not a
+panacea''~\cite{sukprasert2024limits}, the benefit against an already-SLO-safe
+baseline is single-digit; the large win (36\%) is over static over-provisioning,
+and the method never trades away latency to get there.
+
+% ======================================================================
+\section{Related Work}
+\textbf{Autoscaling.} Surveys classify autoscalers as reactive (threshold/rule
+based, e.g.\ Kubernetes HPA~\cite{burns2016borg}) or proactive/predictive, which
+forecast demand to provision ahead~\cite{lorido2014review}. Google's
+Autopilot~\cite{rzadca2020autopilot} and AutoScale~\cite{gandhi2012autoscale}
+target resource efficiency and SLO adherence but optimize cost, not carbon.
+
+\textbf{Carbon-aware computing.} Google's carbon-intelligent platform shifts
+flexible compute to low-CI periods~\cite{radovanovic2023carbon}; \emph{Let's Wait
+Awhile}~\cite{wiesner2021wait} quantifies temporal shifting of batch jobs.
+Sukprasert et al.~\cite{sukprasert2024limits} show the practical upper bounds of
+spatiotemporal shifting are modest for many workloads. These target
+\emph{deferrable} jobs; none couples carbon-awareness with the SLO-constrained
+scaling of an \emph{interactive} elastic tier, which is our focus.
+
+\textbf{Carbon signals and models.} Real-time and forecast CI are available as open
+data and via ML forecasters~\cite{tranberg2019realtime,maji2022carboncast,
+carbonintensityapi}; we consume a \emph{noisy} signal rather than assuming an
+oracle. We adopt the linear server power model~\cite{fan2007power,barroso2007energy}
+(generalized to a non-linear exponent) and a queueing-theoretic tail-latency
+model~\cite{harchol2013performance,dean2013tail}.
+
+% ======================================================================
+\section{System Model and Problem Formulation}\label{sec:model}
+We consider a single horizontally scalable microservice tier over a slotted horizon
+$t\in\{1,\dots,T\}$ with slot length $\Delta t$. Table~\ref{tab:notation} lists
+notation.
+
+\begin{table}[t]
+\caption{Notation and default parameter values.}
+\label{tab:notation}
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{c p{0.58\columnwidth} r}
+\hline
+Symbol & Meaning & Value \\
+\hline
+$\lambda_{t}$ & request arrival rate (req/s) & trace \\
+$r_{t}$ & desired replica count & decision \\
+$a_{t}$ & available (servable) replicas & actuated \\
+$\mu$ & per-replica service rate (req/s) & $50$ \\
+$\varrho_{t}$ & per-replica utilization $\lambda_{t}/(a_{t}\mu)$ & --- \\
+$C_{s}$ & service-time coeff.\ of variation & $1.0$ \\
+$L$ & p95 latency SLO (s) & $0.200$ \\
+$P_{\mathrm{idle}}$ & idle power per replica (W) & $50$ \\
+$P_{\max}$ & peak power per replica (W) & $150$ \\
+$\alpha$ & power-curve exponent & $1.0$ \\
+$\mathrm{CI}_{t}$ & grid carbon intensity (gCO$_2$eq/kWh) & signal \\
+$u_{0}$ & target utilization & $0.60$ \\
+$\varrho^{\star}$ & SLO-safe utilization ceiling & $0.70$ \\
+$\gamma$ & forecast safety margin & $0.05$ \\
+$\phi$ & deferrable load fraction & $0.30$ \\
+$W$ & deferral window (slots) & $288$ \\
+$L_{b}$ & replica boot delay (slots) & $2$ \\
+$S_{d}$ & scale-down stabilization (slots) & $3$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\textbf{Latency.} Requests are load-balanced across $a_{t}$ available replicas,
+each modeled as an M/G/1 queue with per-replica utilization
+$\varrho_{t}=\lambda_{t}/(a_{t}\mu)$ and service-time coefficient of variation
+$C_{s}$. By the Pollaczek--Khinchine result the mean sojourn time is
+$\bar T_{t}=\frac{1}{\mu}\!\left[1+\frac{\varrho_{t}}{1-\varrho_{t}}\,k\right]$ with
+$k=\frac{1+C_{s}^{2}}{2}$; assuming an exponential tail about this mean, the
+$q$-quantile latency is $\ell^{q}_{t}=-\ln(1-q)\,\bar T_{t}$. The p95 SLO is
+\begin{equation}
+\ell^{0.95}_{t}=\ln(20)\,\bar T_{t}\;\le\;L
+\;\Longleftrightarrow\;
+\varrho_{t}\le\varrho^{\star}:=\frac{b}{1+b},
+\label{eq:slo}
+\end{equation}
+with $b=(\mu L/\ln 20-1)/k$.
+For $C_{s}=1$ (M/M/1), $k=1$ and \eqref{eq:slo} gives $\varrho^{\star}=0.70$; a
+heavier tail $C_{s}=1.5$ lowers it to $0.59$. This ceiling bounds how tightly any
+policy may pack load.
+
+\textbf{Power.} Each active replica draws~\cite{fan2007power}
+\begin{equation}
+P(u)=P_{\mathrm{idle}}+(P_{\max}-P_{\mathrm{idle}})\,u^{\alpha},
+\label{eq:power}
+\end{equation}
+so tier power is $P_{t}=a_{t}[P_{\mathrm{idle}}+(P_{\max}-P_{\mathrm{idle}})\min(\varrho_{t},1)^{\alpha}]$.
+Over-provisioning (large $a_{t}$, small $\varrho_{t}$) inflates the idle term, which
+dominates energy at low utilization. $\alpha\!=\!1$ is the linear model; we test
+$\alpha\!=\!1.4$.
+
+\textbf{Operational carbon.} Multiplying power by time-varying CI gives
+\begin{equation}
+C=\sum_{t=1}^{T} P_{t}\cdot \mathrm{CI}_{t}\cdot \Delta t,
+\label{eq:carbon}
+\end{equation}
+(converted to kgCO$_2$e). Because $\mathrm{CI}_{t}$ multiplies $P_{t}$, \emph{when}
+capacity runs matters as much as \emph{how much}. We also report the CI-weighted
+intensity $\bar{\mathrm{CI}}=\sum_t P_t\mathrm{CI}_t/\sum_t P_t$, the mean grid
+intensity of consumed energy.
+
+\textbf{Joint objective.} With SLO-penalty $\Phi_{t}=\max(0,\ell^{0.95}_{t}-L)$,
+autoscaling chooses $\{r_{t}\}$ and the placement of deferrable work to minimize
+\begin{equation}
+J=\alpha_{\!J}\sum_{t=1}^{T}\Phi_{t}\;+\;\beta\,C,
+\label{eq:joint}
+\end{equation}
+where $\alpha_{\!J},\beta$ trade SLO risk against carbon. We treat the SLO as a hard
+constraint ($\varrho_{t}\!\le\!\varrho^{\star}$) and minimize $C$ within it.
+
+\textbf{Replica dynamics.} A requested replica is not instantly servable: scaling up
+incurs a boot delay $L_{b}$ (scheduling, image pull, warm-up), and production
+controllers damp flapping with a scale-down stabilization window $S_{d}$. The
+desired count $r_{t}$ from a policy is therefore mapped to the available count by an
+actuator,
+\begin{equation}
+a_{t}=\mathrm{Actuate}\big(\{r_{\tau}\}_{\tau\le t};\,L_{b},\,S_{d}\big),
+\label{eq:actuate}
+\end{equation}
+which makes scale-ups effective $L_{b}$ slots later and defers scale-downs until
+demand has stayed lower for $S_{d}$ slots. \eqref{eq:actuate} applies to every
+policy; it is what makes reactive provisioning lag and motivates pre-launching.
+
+% ======================================================================
+\section{Methodology}\label{sec:method}
+The proposed controller composes two SLO-safe mechanisms; the ablation isolates
+each.
+
+\textbf{(1) Predictive pre-launch provisioning.} A tiny seeded ridge regressor
+forecasts load $L_{b}$ slots ahead, $\hat\lambda_{t+L_b}$, from lagged load and
+calendar features. Because a replica takes $L_{b}$ slots to boot
+(\eqref{eq:actuate}), the controller provisions \emph{now} for the forecast
+\emph{then}:
+\begin{equation}
+r_{t}=\max\!\Big(r_{\min},\;\Big\lceil\frac{(1+\gamma)\,\hat\lambda_{t+L_b}}{\mu\,u_{0}}\Big\rceil\Big).
+\label{eq:scaling}
+\end{equation}
+A reactive controller instead sets $r_{t}$ from the \emph{last observed} load and so,
+after the boot delay, serves load that is $1\!+\!L_{b}$ slots stale---under-provisioning
+ramps. Provisioning at $u_{0}=0.60\le\varrho^{\star}$ leaves burst headroom.
+
+\textbf{(2) Carbon-following temporal shifting.} A fraction $\phi$ of load is
+deferrable (batch/async). Within non-overlapping windows of $W$ slots ($=24$\,h),
+the deferrable work is water-filled into the lowest-CI slots first (ranked by the
+\emph{forecast} CI the controller sees), capped per slot to preserve headroom, with
+total work conserved. The placement is a \emph{control decision}, so its per-slot
+contribution is known exactly and is pre-launched over $L_{b}$ alongside the
+interactive forecast in \eqref{eq:scaling}. Shifting changes \emph{when} the same
+work runs, lowering $\bar{\mathrm{CI}}$ without raising the per-slot utilization
+beyond $u_{0}$.
+
+\textbf{A negative result.} We also tried carbon-aware utilization
+\emph{tightening}---running nearer $\varrho^{\star}$ when CI is high to shed idle
+replicas. Under bursty load this is not SLO-safe: an unpredicted burst of factor
+$\sim$$1.6$ on a slot provisioned at $\varrho\!=\!0.68$ drives $\varrho\!>\!1$ and
+saturates the queue. We therefore hold $u_{0}=0.60$ everywhere ($0.60\times1.6<1$)
+and obtain the carbon benefit from shifting alone.
+
+% ======================================================================
+\section{Experimental Setup}\label{sec:setup}
+\textbf{Signals.} The grid CI signal follows an open solar-heavy profile (midday
+trough, evening peak; mean $314$, range $154$--$463$\,gCO$_2$eq/kWh, a swing of
+$99\%$ of the mean), consistent with published UK/CAISO
+traces~\cite{carbonintensityapi,tranberg2019realtime}. The workload is a diurnal,
+weekly, bursty request trace calibrated to Alibaba-2018 machine-usage
+statistics~\cite{alibabatrace2018,luo2021alibaba} (mean $2549$, peak $6000$\,req/s).
+The accompanying notebook loads the real open datasets when attached and otherwise
+regenerates this seeded signal; the numbers below are from the seeded signal and are
+labelled as such.
+
+\textbf{Protocol.} $T\!=\!2016$ slots ($7$ days, $\Delta t\!=\!5$\,min). Every result
+is the mean over \textbf{20 independent seeds} with 95\% confidence intervals from
+paired per-seed differences. The controller sees a CI forecast with $10\%$ MAPE
+(matching CarbonCast-class day-ahead error~\cite{maji2022carboncast}); true CI is
+used for accounting. The load forecaster is a ridge model (two-step-ahead MAPE
+$13.5\%$). Replica boot delay $L_{b}=2$ slots, scale-down stabilization $S_{d}=3$.
+The run is seeded and deterministic; full campaign ${<}2$\,min on one CPU core.
+
+\textbf{Baselines.} \emph{Static (peak)}: constant count sized for peak load.
+\emph{Reactive HPA}: provisions from the previous slot's load, with boot delay and
+stabilization~\cite{burns2016borg}. \emph{Predictive}: \eqref{eq:scaling} without
+shifting---the SLO-matched reference. \emph{Proposed (full)}: predictive $+$
+shifting. \textbf{Metrics}: request-weighted p50/p95/p99 latency, SLO-violation rate
+(expected request fraction exceeding $L$), energy, operational carbon
+(\eqref{eq:carbon}), and $\bar{\mathrm{CI}}$.
+
+% ======================================================================
+\section{Results and Discussion}\label{sec:results}
+Fig.~\ref{fig:ci} shows the diurnal CI signal. Table~\ref{tab:results} reports the
+main comparison (mean $\pm$ 95\% CI, 20 seeds).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig1_carbon_intensity.png}
+\caption{Grid carbon intensity over three days: a midday solar trough and evening
+peak give an intra-day swing of $\approx$$99\%$ of the mean (dashed).}
+\label{fig:ci}
+\end{figure}
+
+\begin{table*}[t]
+\caption{Policy comparison over a 7-day horizon (mean $\pm$ 95\% CI over 20 seeds). $\bar{\mathrm{CI}}$ is the CI-weighted intensity of consumed energy.}
+\label{tab:results}
+\centering
+\footnotesize
+\begin{tabular}{l r r r r r r r}
+\hline
+Policy & p50 (ms) & p95 (ms) & p99 (ms) & SLO-viol.\ (\%) & Energy (kWh) & Carbon (kgCO$_2$e) & $\bar{\mathrm{CI}}$ \\
+\hline
+Static (peak)        & 19.8 & 86.5\,$\pm$2.5  & 134.7 & 0.13\,$\pm$0.03 & 2554 & 801.1\,$\pm$18.6 & 313.6 \\
+Reactive HPA         & 35.2 & 166.6\,$\pm$1.2 & 362.9 & 3.06\,$\pm$0.09 & 1624 & 506.2\,$\pm$34.3 & 311.7 \\
+Predictive           & 30.5 & 139.2\,$\pm$1.2 & 234.4 & \textbf{1.65\,$\pm$0.10} & 1717 & 535.2\,$\pm$36.6 & 311.7 \\
+\textbf{Proposed (full)} & 31.3 & 147.6\,$\pm$1.3 & 291.4 & 2.26\,$\pm$0.09 & 1706 & 516.4\,$\pm$35.2 & \textbf{302.8} \\
+\hline
+\end{tabular}
+\end{table*}
+
+\textbf{Carbon saving at equal, SLO-safe capacity.} The fair comparison is against
+the predictive baseline: both pre-launch for SLO safety and run near-identical mean
+capacity ($99.0$ vs.\ $100.4$ replicas). The proposed policy lowers operational
+carbon from $535.2$ to $516.4$\,kgCO$_2$e, a paired reduction of
+\mbox{$3.5\%\pm0.1\%$}. The mechanism is exactly what Table~\ref{tab:results}'s last
+column shows and what answers the natural question of how carbon falls at equal
+capacity: shifting lowers the CI-weighted intensity of consumed energy from $311.7$
+to $302.8$\,gCO$_2$eq/kWh (\mbox{$-2.9\%\pm0.1\%$})---the same energy runs in cleaner
+slots. Relative to static peak provisioning the proposed policy saves
+\mbox{$35.9\%\pm3.0\%$} carbon, because static wastes power on idle replicas
+(\eqref{eq:power}); its excellent latency ($86$\,ms p95) is paid for in carbon.
+
+\textbf{Latency.} Fig.~\ref{fig:latvload} shows why the elastic baselines differ:
+reactive HPA breaches the p95 SLO at high load as its boot-delayed, one-slot-lagged
+provisioning under-serves ramps, whereas the predictive and proposed policies
+pre-launch and stay below $L$. The proposed policy has \mbox{$26\%$} fewer SLO
+violations than reactive ($2.26\%$ vs.\ $3.06\%$; paired $-0.80\pm0.13$\,pp).
+Reactive attains lower \emph{absolute} carbon ($506$\,kgCO$_2$e) only because it
+under-provisions---its carbon advantage is bought with SLO violations, not
+efficiency. The proposed policy's p99 ($291$\,ms) exceeds the predictive baseline's
+($234$\,ms) despite near-equal mean capacity: temporal shifting stacks deferrable
+work into low-CI slots, raising per-slot utilization there and so lengthening the
+upper tail, by construction kept within the p95 SLO (hence the $2.26\%$ violation
+rate). This is the deliberate cost of the carbon win; operators who need a tighter
+p99 can lower $\phi$ (Fig.~\ref{fig:pareto}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_latency_vs_load.png}
+\caption{p95 latency vs.\ offered load (decile means, one seed). Reactive HPA crosses
+the p95 SLO at high load; static is latency-safe but carbon-costly; the proposed
+policy holds the SLO.}
+\label{fig:latvload}
+\end{figure}
+
+\textbf{Ablation.} Fig.~\ref{fig:ablation} decomposes the result. Prediction
+\emph{alone} cuts SLO violations by $46\%$ (reactive $3.06\%\!\to\!1.65\%$) but
+\emph{raises} carbon $5.7\%$ ($506\!\to\!535$\,kgCO$_2$e): the price of the SLO-safe
+headroom a lagging controller skips. Temporal shifting then repays most of that
+($535\!\to\!516$), leaving the full policy with far better SLO than reactive and
+near-reactive carbon---at genuine SLO safety rather than reactive's violations.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4_ablation.png}
+\caption{Ablation (20-seed mean, 95\% CI). Bars: carbon vs.\ reactive (prediction
+alone is negative---more carbon). Line: SLO-violation rate. Shifting recovers carbon
+while keeping violations well below reactive.}
+\label{fig:ablation}
+\end{figure}
+
+\textbf{Robustness to CI-forecast error.} The shift uses a \emph{forecast} CI, not
+an oracle. Fig.~\ref{fig:sens} sweeps CI-forecast MAPE: the carbon saving over
+predictive falls from \mbox{$4.9\%$} at oracle CI to \mbox{$3.4\%$} at the realistic
+$10\%$ MAPE and remains positive (\mbox{$1.8\%$}) even at $30\%$ MAPE, while SLO is
+essentially unaffected (shifting respects per-slot caps regardless of CI accuracy).
+The approach thus does not depend on perfect carbon forecasts. The benefit is also
+robust to the \emph{structure} of the error: with autocorrelated error (AR(1),
+$\rho\!=\!0.9$) at the same MAPE it holds at $4.4\%$---correlated error largely
+preserves the within-window CI \emph{ranking} that water-filling exploits---and under
+a biased forecast that mistimes the diurnal trough by $90$\,min it degrades
+gracefully to $2.9\%$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_ci_forecast_sensitivity.png}
+\caption{Carbon saved vs.\ predictive (left axis) and SLO-violation rate (right
+axis) as CI-forecast error grows. The benefit degrades gracefully; no oracle CI is
+needed.}
+\label{fig:sens}
+\end{figure}
+
+\textbf{Deferrability and robustness.} Fig.~\ref{fig:pareto} traces the carbon--SLO
+trade-off as the deferrable fraction $\phi$ grows from $0$ to $0.60$: more
+deferrability yields more carbon saving at a mild SLO cost, letting operators pick an
+operating point via $\beta$ in \eqref{eq:joint}. The $3.5\%$ saving is robust to
+modeling choices: it holds at $3.3\%$ with a non-linear power curve ($\alpha\!=\!1.4$),
+$3.5\%$ with heavy-tailed service ($C_{s}\!=\!1.5$, which also lowers
+$\varrho^{\star}$ to $0.59$), and $3.2\%$ with a doubled boot delay ($L_{b}\!=\!4$).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig5_pareto_defer.png}
+\caption{Carbon saved vs.\ predictive against SLO-violation rate as the deferrable
+fraction $\phi$ varies (20-seed mean, 95\% CI).}
+\label{fig:pareto}
+\end{figure}
+
+\textbf{Discussion.} The dominant carbon lever is avoiding over-provisioning ($36\%$
+vs.\ static); on top of an already-SLO-safe elastic baseline, carbon-aware shifting
+adds a single-digit improvement \emph{without} sacrificing latency. This quantifies,
+for the interactive tier, the tempered expectations of~\cite{sukprasert2024limits}.
+The benefit scales with grid CI variability and deferrable fraction, so
+greener-but-more-variable grids and more async-heavy workloads would see larger
+gains. The deferrable fraction is workload-dependent: asynchronous writes,
+analytics/ETL, prefetch and ML-inference batch jobs co-located with an interactive
+tier are plausibly deferrable up to hours; purely synchronous request paths are not,
+and $\phi$ should be set per service.
+
+% ======================================================================
+\section{Threats to Validity}\label{sec:threats}
+\textbf{Construct.} The M/G/1 model with an exponential-tail assumption and the
+power model are abstractions; they are applied identically to all policies, so
+comparisons are fair, but absolute latencies are approximate. We mitigate idealized
+assumptions by modeling boot delay, stabilization, service-time variability
+($C_{s}$) and non-linear power ($\alpha$), and showing robustness to each.
+\textbf{Internal.} Headline numbers come from a seeded signal calibrated to
+published statistics, not a raw production trace; this remains the primary
+limitation. The notebook reproduces every number exactly and accepts the real open
+datasets as a drop-in; we report illustrative magnitudes with confidence intervals,
+not production guarantees. \textbf{External.} Results depend on CI swing and
+deferrable fraction; a flat grid or a fully synchronous workload shrinks the gain
+toward zero, as Fig.~\ref{fig:pareto} shows. We test CI-forecast error beyond
+independent noise (autocorrelated and trough-mistiming bias, above); persistent
+regime shifts not seen in training could still degrade placement further.
+\textbf{Conclusion.} We report 20-seed means with 95\% CIs; multi-region and
+multi-season traces remain future work.
+
+% ======================================================================
+\section{Conclusion and Future Work}\label{sec:conclusion}
+We formulated microservice autoscaling as a joint latency--carbon optimization and
+built a carbon-aware predictive autoscaler that holds a hard p95 SLO under realistic
+replica dynamics. Against an SLO-matched predictive baseline it cuts operational
+carbon by $3.5\%\pm0.1\%$ at equal capacity---by running the same energy in cleaner
+slots---reduces SLO violations by $26\%$ versus reactive HPA, and saves $36\%$ versus
+static provisioning, with a benefit that degrades gracefully under CI-forecast error
+and is robust to power, service, and boot-delay assumptions. We also showed that
+utilization tightening is not SLO-safe under bursty load. Future work: validation on
+raw production traces across multiple grids and seasons, correlated CI-forecast
+uncertainty, spatial (multi-region) shifting, and closed-loop control of $\beta$
+against live carbon markets.
+
+\section*{Reproducibility}
+The simulation, figures, and tables are produced by a seeded, deterministic,
+CPU-only notebook (${<}2$\,min). Dataset slugs, licenses, seeds, runtime, and peak
+RAM are in the accompanying reproducibility checklist.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

@@ -1,0 +1,45 @@
+cff-version: 1.2.0
+message: "If you use this software or its results, please cite the paper below."
+title: "Carbon-Aware Predictive Autoscaling for Large-Scale Microservices: Jointly Optimizing Latency SLOs and Operational Carbon"
+authors:
+  - family-names: "Krovi"
+    given-names: "Dilip Srinivas"
+    affiliation: "Citibank"
+  - family-names: "Bandopadhyay"
+    given-names: "Sarthak Saptarshi"
+    affiliation: "Citibank"
+    email: "sarthaksb@ieee.org"
+  - family-names: "Uppala"
+    given-names: "Srikanth"
+    affiliation: "Citibank"
+  - family-names: "Rai"
+    given-names: "Akhilesh"
+    affiliation: "Citibank"
+# Replace <DOI> with the Zenodo DOI once minted (see README for steps).
+# version/date-released are updated at each tagged release.
+version: "1.0.0"
+date-released: "2026-12-31"
+license: MIT
+repository-code: "https://github.com/<your-org-or-user>/carbon-aware-autoscaling"
+keywords:
+  - carbon-aware computing
+  - predictive autoscaling
+  - latency SLO
+  - microservices
+  - grid carbon intensity
+  - green computing
+preferred-citation:
+  type: conference-paper
+  title: "Carbon-Aware Predictive Autoscaling for Large-Scale Microservices: Jointly Optimizing Latency SLOs and Operational Carbon"
+  authors:
+    - family-names: "Krovi"
+      given-names: "Dilip Srinivas"
+    - family-names: "Bandopadhyay"
+      given-names: "Sarthak Saptarshi"
+    - family-names: "Uppala"
+      given-names: "Srikanth"
+    - family-names: "Rai"
+      given-names: "Akhilesh"
+  collection-title: "Proc. IEEE Conf. on Technologies for Sustainability (SusTech)"
+  year: 2026
+  # doi: <paper DOI once assigned by IEEE Xplore>
